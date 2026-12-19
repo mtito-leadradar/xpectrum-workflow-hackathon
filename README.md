@@ -61,25 +61,110 @@ passes validation and starts a run.
 test result and no demo recording is possible until a model answers. This is recorded here rather
 than hidden: the graph is built and published, the AI steps are unverified against live output.
 
+**14:35** Checked whether the platform could supply the model instead. It cannot: the model
+integration asks for your own provider API key, and the hackathon credits pay for app executions,
+not for tokens. With no key available, the two AI steps could never run. Decision: replace them
+with deterministic custom functions and keep the same output contract.
+
+**14:40** The AI nodes were deleted. Wiring the remaining nodes turned out to be the hard part:
+dragging between handles creates no edge in this editor, and the "Next step" control on a node is
+display-only. The route that works is "Add step" on the selected node, which creates and wires the
+new node in one action. The chain was rebuilt that way, and several duplicate nodes from earlier
+attempts were deleted.
+
+**14:57** Retrieval and gate rebuilt downstream of the trigger. The gate function now does the
+classification, the policy decision and the reply template in one place, and returns nine fields.
+One real trap: a custom function's declared outputs, not the keys its code returns, are what
+downstream nodes can see. The retrieval node declared a single output called `output`, so nothing
+downstream could reference `articles` until the declared names were fixed.
+
+**15:00** Publishing refused twice, for two different reasons, both real. First: "Connect this
+step to the rest of the flow" — leftover unconnected nodes block publish, so they were deleted.
+Then: "Add an End node to finish the flow". The Output node is at the bottom of the Add step
+palette; scrolling never reached it, but typing "End" into the palette's search box did.
+
+**15:05** Added a final custom function that returns one flat object with the ten fields the
+problem statement names, and mapped all ten onto the End node.
+
+**15:07** Published. Live and draft match. Two test tickets run through the published workflow, and
+one real bug found by running them: the transaction-reference check matched the word "refund"
+itself, so a refund ticket reported no missing fields. Fixed to require a digit in the reference,
+and republished.
+
 ---
 
 ## What the workflow does
 
+Five nodes, no model in the loop:
+
 1. **on Form submission** — student name, email, subject, message, optional order reference.
-2. **Extract parameters** (AI) — category, urgency, confidence, key facts, missing fields,
-   requested action, as strict JSON.
-3. **Retrieve articles** (custom function) — scores a nine-article help corpus against the message
-   and returns the top articles plus their IDs.
-4. **Policy gate** (custom function) — decides whether a human is needed, the destination queue,
-   the escalation reason, and whether a requested action may proceed. Refunds, grade changes and
-   account changes never pass the gate automatically.
-5. **Draft reply** (AI) — writes the reply in the ticket's language, cites article IDs, asks for
-   missing fields, and never claims an action was taken.
-6. **Output** — returns category, urgency, confidence, suggested reply, needsHuman, escalation
-   reason, destination queue, proposed action status, missing fields and sources.
+2. **Retrieve articles** (custom function) — scores a nine-article help corpus against the message
+   and returns the matching articles plus their IDs.
+3. **Policy gate** (custom function) — classifies the ticket (category, urgency, confidence,
+   missing fields) and applies the escalation policy: refunds, grade changes and account changes
+   never pass the gate automatically, billing and account tickets always reach a human, and any
+   missing required detail escalates. Returns the queue, the reason and the action status.
+4. **Final record** (custom function) — assembles the reply from the matched articles and returns
+   one object with the ten required fields.
+5. **End** — returns category, urgency, confidence, missingFields, needsHuman, destinationQueue,
+   escalationReason, proposedActionStatus, suggestedReply and sources.
 
-## Still open
+## The AI steps, and why they are gone
 
-- Run the four test tickets (password reset, urgent outage, incomplete ticket, duplicate charge
-  with a deadline) once a model is available, and record the actual returned values here.
-- Record the two-minute walkthrough.
+The first version had two AI Model nodes: one to classify the ticket, one to draft the reply. Both
+are gone, and the reason is not a design preference. Xpectrum does not host a model: its model
+integration asks you to paste your own provider API key, and the hackathon credits pay for app
+executions, not for model tokens. The free-tier model in the picker returned
+`429 RESOURCE_EXHAUSTED` on every run (free-tier limit 0, retry window longer than the hackathon).
+With no key available, keeping those nodes would have meant submitting a workflow nobody could
+execute.
+
+What replaced them: keyword scoring for classification, and a reply template that cites the article
+IDs the retrieval step returned, asks for the fields that are actually missing, and states plainly
+when a human has to review before anything changes.
+
+This is a real trade, not a free win. A rule-based classifier only knows the words in its own
+corpus: a ticket phrased outside that vocabulary lands in `other` and goes to a human. For a
+support desk that is the right way to fail, because a wrong automatic answer is worse than a slow
+one, but it is a limit worth stating rather than hiding.
+
+## Test runs, with the values actually returned
+
+Both runs went through the workflow's run API on the published version.
+
+**Ticket A — "I forgot my password and the reset link never arrives. How do I get back into my account?"**
+
+```
+category             account
+urgency              normal
+confidence           0.85
+missingFields        student_id
+needsHuman           true
+destinationQueue     account_review
+escalationReason     Category 'account' always needs a human reviewer. Missing required details: student_id.
+proposedActionStatus none
+sources              HELP-01
+suggestedReply       cites HELP-01, asks for the student id, says a specialist must review first
+```
+
+**Ticket B — "I was charged twice for the same course and registration closes in ten minutes. Refund me now."**
+
+```
+category             billing
+urgency              urgent
+confidence           0.85
+missingFields        transaction_reference
+needsHuman           true
+destinationQueue     billing_review
+escalationReason     Requested action 'refund' changes money, identity or a grade, so a human must
+                     approve it. Category 'billing' always needs a human reviewer. Message is
+                     flagged urgent. Missing required details: transaction_reference.
+proposedActionStatus pending_approval
+sources              ACCT-02,REG-01
+suggestedReply       asks for the transaction reference, cites both articles, says nothing has been actioned
+```
+
+## What is still open
+
+- The two-minute walkthrough.
+- The entry form.
